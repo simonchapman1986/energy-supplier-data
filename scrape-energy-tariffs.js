@@ -237,6 +237,7 @@ class EnergyScraper {
         pageType: 'CONFIRM_ENERGY',
         timestamp: new Date().toISOString(),
         supplier: '',
+        supplierLogo: '',
         fuel: '',
         tariff: '',
         paymentMethod: '',
@@ -246,42 +247,36 @@ class EnergyScraper {
         allDetails: {}
       };
 
-      // Extract supplier from the page
+      // Extract supplier from the logo image URL
       const mainContent = document.querySelector('main, .main-content, form, [role="main"]') || document.body;
 
-      // Try to find supplier logo image
+      // Find supplier logo - it's in the suppliers directory
       const images = Array.from(mainContent.querySelectorAll('img'));
       for (const img of images) {
-        const alt = img.alt || '';
         const src = img.src || '';
-        const title = img.title || '';
 
-        // Skip if it's the site logo
-        if (src.includes('theenergyshop') || alt.toLowerCase().includes('energy shop')) {
-          continue;
-        }
+        // Look for supplier logo in the suppliers directory
+        if (src.includes('/suppliers/')) {
+          result.supplierLogo = src;
 
-        // Check if it looks like a supplier logo
-        if (alt || title) {
-          result.supplier = alt || title;
-          break;
-        }
-
-        // Try to extract from filename
-        const filename = src.split('/').pop().split('.')[0];
-        if (filename && filename.length > 2 && filename !== 'logo') {
-          result.supplier = filename.replace(/-|_/g, ' ').toUpperCase();
+          // Extract supplier name from the filename
+          // Example: https://compare.theenergyshop.com/assets/images/suppliers/100/So%20Energy.png
+          // Extract: "So Energy"
+          const urlParts = src.split('/');
+          const filename = urlParts[urlParts.length - 1]; // "So%20Energy.png"
+          const nameWithoutExt = filename.split('.')[0]; // "So%20Energy"
+          result.supplier = decodeURIComponent(nameWithoutExt); // "So Energy"
           break;
         }
       }
 
-      // If no image, look for supplier text in known patterns
+      // Fallback: if no supplier logo found, try to find it from text patterns
       if (!result.supplier) {
         const fullText = document.body.textContent;
         const supplierPatterns = [
-          'SO ENERGY', 'British Gas', 'E.ON Next', 'E.ON', 'EDF Energy', 'EDF',
+          'SO ENERGY', 'So Energy', 'British Gas', 'E.ON Next', 'E.ON', 'EDF Energy', 'EDF',
           'OVO Energy', 'OVO', 'Octopus Energy', 'Scottish Power', 'ScottishPower',
-          'Shell Energy', 'Bulb', 'Utilita', 'Utility Warehouse', 'E (Gas & Electricity)'
+          'Shell Energy', 'Bulb', 'Utilita', 'Utility Warehouse'
         ];
 
         for (const pattern of supplierPatterns) {
