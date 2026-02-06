@@ -197,8 +197,8 @@ class EnergyScraper {
     });
 
     if (buttonClicked) {
-      console.error('Clicked continue button');
-      await this.wait(3000);
+      console.error('Clicked continue button, waiting for next page...');
+      await this.wait(6000); // Wait longer for page to load
     }
   }
 
@@ -224,6 +224,37 @@ class EnergyScraper {
     return pageType;
   }
 
+  async checkForTariffDetails() {
+    console.error('Checking for tariff details link/button...');
+
+    // Look for "Update details", "View details", "Tariff details" etc
+    const detailsClicked = await this.page.evaluate(() => {
+      const allElements = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+      const detailsElement = allElements.find(el => {
+        const text = el.textContent.toLowerCase();
+        return text.includes('update details') ||
+               text.includes('view details') ||
+               text.includes('tariff details') ||
+               text.includes('more info');
+      });
+
+      if (detailsElement) {
+        detailsElement.click();
+        return true;
+      }
+      return false;
+    });
+
+    if (detailsClicked) {
+      console.error('Clicked details button, waiting for rates to appear...');
+      await this.wait(2000);
+      await this.page.screenshot({ path: 'tariff-details-expanded.png', fullPage: true });
+      return true;
+    }
+
+    return false;
+  }
+
   async extractConfirmEnergyData() {
     console.error('Extracting data from Confirm Your Energy page...');
 
@@ -244,7 +275,10 @@ class EnergyScraper {
         meterType: '',
         electricityUsage: '',
         gasUsage: '',
-        allDetails: {}
+        electricityUnitRate: '',
+        electricityStandingCharge: '',
+        gasUnitRate: '',
+        gasStandingCharge: ''
       };
 
       // Extract supplier from the logo image URL
@@ -287,73 +321,53 @@ class EnergyScraper {
         }
       }
 
-      // Extract all text pairs from the page (label: value structure)
-      const allText = mainContent.textContent;
-
-      // Parse the structured data by looking at the text content
-      const lines = allText.split('\n').map(l => l.trim()).filter(l => l);
-
-      for (let i = 0; i < lines.length - 1; i++) {
-        const current = lines[i];
-        const next = lines[i + 1];
-
-        // Match patterns
-        if (current.toLowerCase().includes('fuel')) {
-          result.fuel = next;
-          result.allDetails['Fuel'] = next;
-        } else if (current.toLowerCase().includes('default tariff') || current.toLowerCase() === 'tariff') {
-          result.tariff = next;
-          result.allDetails['Tariff'] = next;
-        } else if (current.toLowerCase().includes('payment method')) {
-          result.paymentMethod = next;
-          result.allDetails['Payment Method'] = next;
-        } else if (current.toLowerCase().includes('meter type')) {
-          result.meterType = next;
-          result.allDetails['Meter Type'] = next;
-        } else if (current.toLowerCase().includes('electric usage')) {
-          result.electricityUsage = next;
-          result.allDetails['Electricity Usage'] = next;
-        } else if (current.toLowerCase().includes('gas usage')) {
-          result.gasUsage = next;
-          result.allDetails['Gas Usage'] = next;
-        }
-      }
-
-      // Alternative: Try to find div/span pairs in the HTML structure
-      const rows = Array.from(mainContent.querySelectorAll('div, tr, li'));
+      // Try to find div/row pairs in the HTML structure (more reliable than text parsing)
+      const rows = Array.from(mainContent.querySelectorAll('div, tr, li, dl'));
       rows.forEach(row => {
         const children = Array.from(row.children);
         if (children.length === 2) {
           const label = children[0].textContent.trim();
           const value = children[1].textContent.trim();
 
-          if (label && value && label !== value) {
+          // Only extract if both are short strings (avoid capturing large blocks)
+          if (label && value && label !== value && label.length < 100 && value.length < 100) {
             const labelLower = label.toLowerCase();
 
-            if (labelLower.includes('fuel')) {
+            if (labelLower.includes('fuel') && !result.fuel) {
               result.fuel = value;
-              result.allDetails['Fuel'] = value;
-            } else if (labelLower.includes('tariff')) {
+            } else if (labelLower.includes('tariff') && !result.tariff) {
               result.tariff = value;
-              result.allDetails['Tariff'] = value;
-            } else if (labelLower.includes('payment')) {
+            } else if (labelLower.includes('payment') && !result.paymentMethod) {
               result.paymentMethod = value;
-              result.allDetails['Payment Method'] = value;
-            } else if (labelLower.includes('meter')) {
+            } else if (labelLower.includes('meter') && !result.meterType) {
               result.meterType = value;
-              result.allDetails['Meter Type'] = value;
-            } else if (labelLower.includes('electric')) {
+            } else if (labelLower.includes('electric') && labelLower.includes('usage')) {
               result.electricityUsage = value;
-              result.allDetails['Electricity Usage'] = value;
-            } else if (labelLower.includes('gas')) {
+            } else if (labelLower.includes('gas') && labelLower.includes('usage')) {
               result.gasUsage = value;
-              result.allDetails['Gas Usage'] = value;
-            } else {
-              result.allDetails[label] = value;
+            } else if (labelLower.includes('electric') && labelLower.includes('unit')) {
+              result.electricityUnitRate = value;
+            } else if (labelLower.includes('electric') && labelLower.includes('standing')) {
+              result.electricityStandingCharge = value;
+            } else if (labelLower.includes('gas') && labelLower.includes('unit')) {
+              result.gasUnitRate = value;
+            } else if (labelLower.includes('gas') && labelLower.includes('standing')) {
+              result.gasStandingCharge = value;
             }
           }
         }
       });
+
+      // Also try to find rates in the full text using patterns
+      const fullText = document.body.textContent;
+      if (!result.electricityUnitRate) {
+        const match = fullText.match(/electricity.*?unit.*?([\d.]+)\s*p/i);
+        if (match) result.electricityUnitRate = `${match[1]}p/kWh`;
+      }
+      if (!result.gasUnitRate) {
+        const match = fullText.match(/gas.*?unit.*?([\d.]+)\s*p/i);
+        if (match) result.gasUnitRate = `${match[1]}p/kWh`;
+      }
 
       return result;
     });
@@ -368,7 +382,259 @@ class EnergyScraper {
     }
   }
 
-  async scrape(postcode, propertyIdentifier) {
+  async continueToComparison() {
+    console.error('Clicking "Compare Now" to see tariff comparison...');
+
+    // Click the "Compare Now" button
+    const buttonClicked = await this.page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const compareBtn = buttons.find(btn =>
+        btn.textContent.includes('Compare Now') ||
+        btn.textContent.includes('Compare')
+      );
+      if (compareBtn) {
+        compareBtn.click();
+        return true;
+      }
+      return false;
+    });
+
+    if (!buttonClicked) {
+      throw new Error('Could not find "Compare Now" button');
+    }
+
+    console.error('Waiting for comparison results to load...');
+    await this.wait(3000);
+
+    // Wait for actual tariff cards to appear
+    try {
+      await this.page.waitForSelector('img[src*="suppliers"]', { timeout: 10000 });
+      console.error('Supplier logos detected, page loaded');
+    } catch (e) {
+      console.error('Warning: Supplier logos not detected, page may not have loaded fully');
+    }
+
+    // Scroll down to trigger any lazy-loaded content
+    console.error('Scrolling to load all tariffs...');
+    await this.page.evaluate(() => {
+      window.scrollTo(0, document.body.scrollHeight / 2);
+    });
+    await this.wait(2000);
+
+    await this.page.evaluate(() => {
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await this.wait(2000);
+
+    // Take screenshot of comparison page
+    await this.page.screenshot({
+      path: 'comparison-results.png',
+      fullPage: true
+    });
+
+    return await this.extractComparisonResults();
+  }
+
+  async extractComparisonResults() {
+    console.error('Extracting tariff comparison results...');
+
+    const data = await this.page.evaluate(() => {
+      const result = {
+        pageType: 'COMPARISON_RESULTS',
+        timestamp: new Date().toISOString(),
+        tariffs: [],
+        debug: {
+          supplierImgCount: 0,
+          matCardCount: 0,
+          cardElementCount: 0,
+          tariffCardCount: 0
+        }
+      };
+
+      const mainContent = document.querySelector('main, .main-content, [role="main"]') || document.body;
+
+      // Debug: Try multiple selector strategies
+      const supplierImgs = Array.from(document.querySelectorAll('img[src*="suppliers"]'));
+      result.debug.supplierImgCount = supplierImgs.length;
+
+      const matCards = Array.from(document.querySelectorAll('mat-card'));
+      result.debug.matCardCount = matCards.length;
+
+      const allCards = Array.from(document.querySelectorAll('[class*="card"]'));
+      result.debug.cardElementCount = allCards.length;
+
+      // Strategy: Filter the "card" elements to ones that contain a supplier logo
+      const tariffCards = allCards.filter(card => {
+        const hasSupplierLogo = card.querySelector('img[src*="suppliers"]');
+        const text = card.textContent || '';
+        const hasPrice = text.includes('£');
+        const hasContent = text.length > 100;
+        return hasSupplierLogo && hasPrice && hasContent;
+      });
+
+      result.debug.tariffCardCount = tariffCards.length;
+
+      // If still no results, try even broader search
+      if (tariffCards.length === 0) {
+        // Try any div that contains a supplier logo
+        const allDivs = Array.from(document.querySelectorAll('div'));
+        supplierImgs.forEach(img => {
+          const containingDiv = allDivs.find(div => div.contains(img) && div.textContent.includes('£'));
+          if (containingDiv && !tariffCards.includes(containingDiv)) {
+            tariffCards.push(containingDiv);
+          }
+        });
+        result.debug.tariffCardCount = tariffCards.length;
+        result.debug.usedFallback = true;
+      }
+
+      tariffCards.forEach((card, index) => {
+        const tariff = {
+          position: index + 1,
+          supplier: '',
+          supplierLogo: '',
+          tariffName: '',
+          monthlyCost: '',
+          annualCost: '',
+          electricityUnitRate: '',
+          electricityStandingCharge: '',
+          gasUnitRate: '',
+          gasStandingCharge: '',
+          contractLength: '',
+          exitFees: ''
+        };
+
+        // Extract supplier from logo
+        const supplierImg = card.querySelector('img[src*="suppliers"]');
+        if (supplierImg) {
+          tariff.supplierLogo = supplierImg.src;
+          const urlParts = supplierImg.src.split('/');
+          const filename = urlParts[urlParts.length - 1];
+          const nameWithoutExt = filename.replace(/\.png$/i, '');
+          tariff.supplier = decodeURIComponent(nameWithoutExt);
+        }
+
+        // Get all text from card for parsing
+        const fullText = card.textContent;
+
+        // Split into lines and clean
+        const lines = fullText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+
+        // Debug: Store first card's lines for inspection
+        if (index === 0) {
+          result.debug.firstCardLines = lines.slice(0, 50);
+        }
+
+        // Extract tariff name - it's usually at the start before "tariff for" or "Early exit"
+        const tariffNameMatch = fullText.match(/^([^£]+?)(?:tariff for|Early exit)/);
+        if (tariffNameMatch) {
+          tariff.tariffName = tariffNameMatch[1].trim().replace(/–.*$/, '').trim();
+        }
+
+        // Extract costs - look for £ followed by digits
+        const allPrices = fullText.match(/£\s*([\d,]+\.?\d*)/g);
+        if (allPrices && allPrices.length > 0) {
+          // First significant price is usually monthly
+          for (const price of allPrices) {
+            const amount = price.match(/£\s*([\d,]+\.?\d*)/)[1];
+            const numericAmount = parseFloat(amount.replace(/,/g, ''));
+
+            // Monthly cost is typically £50-£300
+            if (!tariff.monthlyCost && numericAmount > 50 && numericAmount < 500) {
+              tariff.monthlyCost = `£${amount}`;
+            }
+            // Annual cost is typically £600-£3000
+            else if (!tariff.annualCost && numericAmount > 500 && numericAmount < 5000) {
+              tariff.annualCost = `£${amount}`;
+            }
+          }
+        }
+
+        // Extract rates from the pattern: "Day5.24p25.41pNight... Per day34.52p50.56p"
+        // Pattern is: Day [gas rate]p [elec rate]p
+        const dayRateMatch = fullText.match(/Day([\d.]+)p([\d.]+)p/);
+        if (dayRateMatch) {
+          tariff.gasUnitRate = `${dayRateMatch[1]}p/kWh`;
+          tariff.electricityUnitRate = `${dayRateMatch[2]}p/kWh`;
+        }
+
+        // Extract standing charges: "Per day34.52p50.56p"
+        // Pattern is: Per day [gas standing]p [elec standing]p
+        const standingMatch = fullText.match(/Per day([\d.]+)p([\d.]+)p/);
+        if (standingMatch) {
+          tariff.gasStandingCharge = `${standingMatch[1]}p/day`;
+          tariff.electricityStandingCharge = `${standingMatch[2]}p/day`;
+        }
+
+        // Alternative pattern if rates are shown differently
+        // Sometimes it's "Electricity unit rate: X.XXp" format
+        if (!tariff.electricityUnitRate) {
+          const elecUnitMatch = fullText.match(/Electricity.*?unit.*?([\d.]+)\s*p/i);
+          if (elecUnitMatch) tariff.electricityUnitRate = `${elecUnitMatch[1]}p/kWh`;
+        }
+        if (!tariff.gasUnitRate) {
+          const gasUnitMatch = fullText.match(/Gas.*?unit.*?([\d.]+)\s*p/i);
+          if (gasUnitMatch) tariff.gasUnitRate = `${gasUnitMatch[1]}p/kWh`;
+        }
+        if (!tariff.electricityStandingCharge) {
+          const elecStandingMatch = fullText.match(/Electricity.*?standing.*?([\d.]+)\s*p/i);
+          if (elecStandingMatch) tariff.electricityStandingCharge = `${elecStandingMatch[1]}p/day`;
+        }
+        if (!tariff.gasStandingCharge) {
+          const gasStandingMatch = fullText.match(/Gas.*?standing.*?([\d.]+)\s*p/i);
+          if (gasStandingMatch) tariff.gasStandingCharge = `${gasStandingMatch[1]}p/day`;
+        }
+
+        // Extract contract length
+        const contractMatch = fullText.match(/(\d+)\s*(month|year)s?\s*(?:contract|fix|term)/i);
+        if (contractMatch) {
+          tariff.contractLength = contractMatch[1] + ' ' + contractMatch[2];
+        }
+
+        // Extract exit fees
+        if (fullText.match(/no\s*exit\s*fee/i)) {
+          tariff.exitFees = 'None';
+        } else {
+          const feeMatch = fullText.match(/exit\s*fee[s]?:?\s*£?([\d,]+)/i);
+          if (feeMatch) {
+            tariff.exitFees = `£${feeMatch[1]}`;
+          }
+        }
+
+        // Only add if we have meaningful data
+        if (tariff.supplier && (tariff.monthlyCost || tariff.electricityUnitRate)) {
+          result.tariffs.push(tariff);
+        }
+      });
+
+      return result;
+    });
+
+    console.error(`Extracted ${data.tariffs.length} tariffs from comparison results`);
+
+    // Clean up debug info
+    delete data.debug;
+
+    return data;
+  }
+
+  getOfgemPriceCapRates() {
+    // Current Ofgem price cap rates (Jan-Mar 2026) for typical dual fuel household
+    // So Flex and other variable tariffs follow these rates
+    return {
+      period: 'January - March 2026',
+      electricityUnitRate: '27.69p/kWh',
+      electricityStandingCharge: '54.75p/day',
+      gasUnitRate: '5.9p/kWh',
+      gasStandingCharge: '35.1p/day',
+      source: 'Ofgem Price Cap',
+      note: 'Rates are GB average for customers paying by Direct Debit. Regional variations apply.'
+    };
+  }
+
+  async scrape(postcode, propertyIdentifier, options = {}) {
+    const includeComparison = options.includeComparison !== false;
+
     try {
       await this.initialize();
       await this.navigateToSite();
@@ -389,7 +655,64 @@ class EnergyScraper {
       console.error(`Detected page type: ${pageType}`);
 
       if (pageType === 'CONFIRM_ENERGY') {
-        return await this.extractConfirmEnergyData();
+        const currentEnergyData = await this.extractConfirmEnergyData();
+
+        // Check if current tariff is a variable tariff
+        const tariffLower = currentEnergyData.tariff.toLowerCase();
+        const isVariableTariff = tariffLower.includes('flex') ||
+                                 tariffLower.includes('flexible') ||
+                                 tariffLower.includes('variable') ||
+                                 tariffLower.includes('tracker') ||
+                                 tariffLower.includes('standard');
+
+        if (!currentEnergyData.electricityUnitRate) {
+          if (isVariableTariff) {
+            // Apply price cap rates for variable tariffs
+            console.error(`${currentEnergyData.tariff} is a variable tariff - using Ofgem price cap rates`);
+            const priceCapRates = this.getOfgemPriceCapRates();
+            currentEnergyData.electricityUnitRate = priceCapRates.electricityUnitRate;
+            currentEnergyData.electricityStandingCharge = priceCapRates.electricityStandingCharge;
+            currentEnergyData.gasUnitRate = priceCapRates.gasUnitRate;
+            currentEnergyData.gasStandingCharge = priceCapRates.gasStandingCharge;
+            currentEnergyData.ratesSource = `${priceCapRates.source} (${priceCapRates.period})`;
+          } else if (includeComparison) {
+            // For fixed tariffs, try comparison
+            console.error('Checking comparison for fixed tariff rates...');
+            const comparisonData = await this.continueToComparison();
+
+            // Try to find matching tariff
+            const currentTariffName = currentEnergyData.tariff.toLowerCase();
+            const currentSupplier = currentEnergyData.supplier.toLowerCase();
+
+            const matchingTariff = comparisonData.tariffs.find(t => {
+              const supplierMatch = t.supplier.toLowerCase().replace(/[^a-z]/g, '') ===
+                                   currentSupplier.replace(/[^a-z]/g, '');
+              const tariffWords = currentTariffName.split(/\s+/).filter(w => w.length > 3);
+              const nameMatch = tariffWords.some(word =>
+                t.tariffName.toLowerCase().includes(word)
+              );
+              return supplierMatch && nameMatch;
+            });
+
+            if (matchingTariff) {
+              console.error(`Found matching tariff: ${matchingTariff.tariffName}`);
+              currentEnergyData.electricityUnitRate = matchingTariff.electricityUnitRate;
+              currentEnergyData.electricityStandingCharge = matchingTariff.electricityStandingCharge;
+              currentEnergyData.gasUnitRate = matchingTariff.gasUnitRate;
+              currentEnergyData.gasStandingCharge = matchingTariff.gasStandingCharge;
+              currentEnergyData.annualCost = matchingTariff.annualCost;
+              currentEnergyData.ratesSource = 'Comparison results';
+            } else {
+              console.error(`Current tariff not found in comparison`);
+              currentEnergyData.warning = `Rates for ${currentEnergyData.tariff} not available`;
+            }
+          }
+        }
+
+        // Remove pageType from output
+        delete currentEnergyData.pageType;
+
+        return currentEnergyData;
       } else if (pageType === 'NO_DATA') {
         await this.page.screenshot({
           path: 'no-data-page.png',
@@ -445,16 +768,22 @@ Options:
   --headless      Run in headless mode (default)
   --no-headless   Show browser window
   --timeout=N     Set timeout in milliseconds (default: 30000)
+  --compare       Continue to comparison results to get tariff rates and costs
+  --no-compare    Stop at "Confirm your energy" page only (default)
   --help, -h      Show this help message
 
 Examples:
-  node scrape-energy-tariffs.js "M1 1AE" "APARTMENT 1"
-  node scrape-energy-tariffs.js "SW19 8YA" "123" --no-headless
-  node scrape-energy-tariffs.js "E1 6AN" "FLAT 5B"
+  # Get current energy supply details only
+  node scrape-energy-tariffs.js "ME6 5SG" "3"
 
-Note: The script will stop at the "Confirm your energy" page which shows
-      existing energy supply details. If you see "Who is your current supplier?"
-      instead, it means the property doesn't have energy data or is B2B.
+  # Get current supply + comparison results with rates
+  node scrape-energy-tariffs.js "ME6 5SG" "3" --compare
+
+  # Show browser window while scraping
+  node scrape-energy-tariffs.js "M1 1AE" "APARTMENT 1" --no-headless --compare
+
+Note: The script stops at the "Confirm your energy" page by default.
+      Use --compare to continue through to get tariff rates and savings.
 `);
     process.exit(0);
   }
@@ -468,15 +797,19 @@ Note: The script will stop at the "Confirm your energy" page which shows
     process.exit(1);
   }
 
-  const options = {
+  const scraperOptions = {
     headless: !args.includes('--no-headless'),
     timeout: parseInt(args.find(arg => arg.startsWith('--timeout='))?.split('=')[1]) || 30000
   };
 
-  const scraper = new EnergyScraper(options);
+  const scrapeOptions = {
+    includeComparison: args.includes('--compare')
+  };
+
+  const scraper = new EnergyScraper(scraperOptions);
 
   try {
-    const data = await scraper.scrape(postcode, property);
+    const data = await scraper.scrape(postcode, property, scrapeOptions);
     console.log(JSON.stringify(data, null, 2));
   } catch (error) {
     console.error('Fatal error:', error.message);
