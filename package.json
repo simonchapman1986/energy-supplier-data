@@ -1,0 +1,24 @@
+{
+  "name": "energy-tariff-scraper",
+  "version": "1.0.0",
+  "description": "Scrapes energy tariff data from The Energy Shop comparison website",
+  "main": "scrape-energy-tariffs.js",
+  "scripts": {
+    "start": "node scrape-energy-tariffs.js",
+    "test": "node scrape-energy-tariffs.js 'SW1A 1AA' --no-headless"
+  },
+  "keywords": [
+    "energy",
+    "tariff",
+    "scraper",
+    "comparison"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "puppeteer": "^22.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
